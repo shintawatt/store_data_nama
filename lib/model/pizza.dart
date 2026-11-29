@@ -1,3 +1,4 @@
+// Class model untuk data pizza.
 class Pizza {
   int? id;
   String? pizzaName;
@@ -15,17 +16,22 @@ class Pizza {
     this.category,
   });
 
+  // Ubah data JSON dari server menjadi objek Pizza.
   factory Pizza.fromJson(Map<String, dynamic> json) {
+    final rawCategory = json['category']?.toString().trim();
     return Pizza(
-      id: int.tryParse(json['id'].toString()),
+      id: int.tryParse(json['id']?.toString() ?? ''),
       pizzaName: json['pizzaName']?.toString(),
       description: json['description']?.toString(),
-      price: double.tryParse(json['price'].toString()),
+      price: double.tryParse(json['price']?.toString() ?? ''),
       imageUrl: json['imageUrl']?.toString(),
-      category: json['category']?.toString() ?? 'Umum',
+      category: (rawCategory != null && rawCategory.isNotEmpty)
+          ? rawCategory
+          : 'Umum',
     );
   }
 
+  // Ubah objek Pizza ke bentuk JSON untuk dikirim ke server.
   Map<String, dynamic> toJson() {
     return {
       'id': id,

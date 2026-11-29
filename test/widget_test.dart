@@ -1,30 +1,58 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-
-import 'package:store_data_nama/main.dart';
+import 'package:store_data_nama/model/http_helper.dart';
+import 'package:store_data_nama/model/pizza.dart';
+import 'package:store_data_nama/pages/pizza_detail.dart';
 
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const MyApp());
+  test('HttpHelper mengembalikan instance singleton yang sama', () {
+    final first = HttpHelper();
+    final second = HttpHelper();
+    expect(identical(first, second), isTrue);
+  });
 
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
+  test('Pizza.fromJson aman terhadap nilai null dan string tidak valid', () {
+    final pizza = Pizza.fromJson({
+      'id': '',
+      'pizzaName': 'Margherita',
+      'description': null,
+      'price': 'bukan_angka',
+      'category': '',
+    });
 
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
-    await tester.pump();
+    expect(pizza.id, isNull);
+    expect(pizza.pizzaName, 'Margherita');
+    expect(pizza.description, isNull);
+    expect(pizza.price, isNull);
+    expect(pizza.category, 'Umum');
+  });
 
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+  testWidgets('PizzaDetailScreen membedakan mode POST dan PUT lewat isNew', (
+    WidgetTester tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PizzaDetailScreen(
+          key: const ValueKey('create'),
+          pizza: Pizza(),
+          isNew: true,
+        ),
+      ),
+    );
+    expect(find.text('Tambah Pizza (POST)'), findsOneWidget);
+    expect(find.text('Simpan (POST)'), findsOneWidget);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PizzaDetailScreen(
+          key: const ValueKey('edit'),
+          pizza: Pizza(id: 1, pizzaName: 'Pepperoni', price: 9.5),
+          isNew: false,
+        ),
+      ),
+    );
+    expect(find.text('Edit Pizza (PUT)'), findsOneWidget);
+    expect(find.text('Perbarui (PUT)'), findsOneWidget);
+    expect(find.text('Pepperoni'), findsOneWidget);
   });
 }
