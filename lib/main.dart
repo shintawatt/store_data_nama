@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'model/pizza.dart';
+import 'model/http_helper.dart';
+import 'pages/pizza_detail.dart';
 
 void main() {
   runApp(const MyApp());
@@ -11,10 +13,10 @@ class MyApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'SharedPreferences - Widya', // Sesuaikan nama panggilan
+      title: 'JSON Pizza - Shinta',
       theme: ThemeData(
-        primarySwatch: Colors.deepPurple,
-        useMaterial3: false,
+        colorScheme: ColorScheme.fromSeed(seedColor: Colors.pink),
+        useMaterial3: true,
       ),
       home: const MyHomePage(),
     );
@@ -29,54 +31,77 @@ class MyHomePage extends StatefulWidget {
 }
 
 class _MyHomePageState extends State<MyHomePage> {
-  int appCounter = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    readAndWritePreference();
-  }
-
-  Future readAndWritePreference() async {
-    SharedPreferences prefs = await SharedPreferences.getInstance();
-    appCounter = prefs.getInt('appCounter') ?? 0;
-    appCounter++;
-    await prefs.setInt('appCounter', appCounter);
-    setState(() {
-      appCounter = appCounter;
-    });
-  }
-
-  Future deletePreference() async {
-    SharedPreferences prefs = await SharedPreferences.getInstance();
-    await prefs.clear();
-    setState(() {
-      appCounter = 0;
-    });
+  Future<List<Pizza>> callPizzas() async {
+    HttpHelper helper = HttpHelper();
+    return await helper.getPizzaList();
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Shared Preferences'),
+        title: const Text('JSON Pizza - Shinta'),
+        backgroundColor: Theme.of(context).colorScheme.inversePrimary,
       ),
-      body: Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-          children: [
-            Text(
-              'You have opened the app $appCounter times.',
-              style: const TextStyle(fontSize: 18),
+      body: FutureBuilder<List<Pizza>>(
+        future: callPizzas(),
+        builder: (context, snapshot) {
+          if (snapshot.hasError) {
+            return const Center(child: Text('Something went wrong'));
+          }
+          if (!snapshot.hasData) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          final pizzas = snapshot.data!;
+          return ListView.builder(
+            itemCount: pizzas.length,
+            itemBuilder: (context, position) {
+              final item = pizzas[position];
+              return Dismissible(
+                key: Key('${item.id}_$position'),
+                onDismissed: (direction) {
+                  final deletedId = item.id;
+                  setState(() {
+                    pizzas.removeAt(position);
+                  });
+                  if (deletedId != null) {
+                    HttpHelper().deletePizza(deletedId);
+                  }
+                },
+                background: Container(color: Colors.red),
+                child: ListTile(
+                  title: Text('${item.pizzaName} (${item.category})'),
+                  subtitle: Text('${item.description} - € ${item.price}'),
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (context) => PizzaDetailScreen(
+                          pizza: item,
+                          isNew: false,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              );
+            },
+          );
+        },
+      ),
+      floatingActionButton: FloatingActionButton(
+        child: const Icon(Icons.add),
+        onPressed: () {
+          Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (context) => PizzaDetailScreen(
+                pizza: Pizza(),
+                isNew: true,
+              ),
             ),
-            ElevatedButton(
-              onPressed: () {
-                deletePreference();
-              },
-              child: const Text('Reset counter'),
-            ),
-          ],
-        ),
+          );
+        },
       ),
     );
   }
