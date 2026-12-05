@@ -20,23 +20,69 @@ class MyApp extends ConsumerWidget {
 
   ThemeData _buildTheme(Brightness brightness) {
     final colorScheme = ColorScheme.fromSeed(
-      seedColor: Colors.teal,
+      seedColor: const Color(0xFF0D9488),
       brightness: brightness,
     );
+    final isDark = brightness == Brightness.dark;
+
     return ThemeData(
       useMaterial3: true,
       colorScheme: colorScheme,
+      scaffoldBackgroundColor: isDark
+          ? colorScheme.surface
+          : colorScheme.surfaceContainerLowest,
+      appBarTheme: AppBarTheme(
+        centerTitle: false,
+        scrolledUnderElevation: 0,
+        backgroundColor: isDark
+            ? colorScheme.surface
+            : colorScheme.surfaceContainerLowest,
+        foregroundColor: colorScheme.onSurface,
+        titleTextStyle: TextStyle(
+          fontSize: 20,
+          fontWeight: FontWeight.w700,
+          color: colorScheme.onSurface,
+          letterSpacing: -0.2,
+        ),
+      ),
       cardTheme: CardThemeData(
-        elevation: 1,
+        elevation: 0,
+        color: isDark ? colorScheme.surfaceContainerLow : colorScheme.surface,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(18),
+          side: BorderSide(
+            color: colorScheme.outlineVariant.withValues(alpha: 0.65),
+          ),
+        ),
+      ),
+      snackBarTheme: SnackBarThemeData(
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
         ),
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: colorScheme.surfaceContainerLow,
+        fillColor: isDark
+            ? colorScheme.surfaceContainerHigh
+            : colorScheme.surfaceContainerLow,
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 16,
+          vertical: 14,
+        ),
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(14),
+          borderSide: BorderSide(color: colorScheme.outlineVariant),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: BorderSide(
+            color: colorScheme.outlineVariant.withValues(alpha: 0.7),
+          ),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: BorderSide(color: colorScheme.primary, width: 1.6),
         ),
       ),
     );
@@ -57,6 +103,8 @@ class MyApp extends ConsumerWidget {
   }
 }
 
+enum _NoteFilter { all, dirty, synced }
+
 class MyHomePage extends ConsumerStatefulWidget {
   const MyHomePage({super.key});
 
@@ -65,13 +113,22 @@ class MyHomePage extends ConsumerStatefulWidget {
 }
 
 class _MyHomePageState extends ConsumerState<MyHomePage> {
+  final TextEditingController _searchController = TextEditingController();
   bool _isSyncing = false;
+  String _searchQuery = '';
+  _NoteFilter _filter = _NoteFilter.all;
 
   @override
   void initState() {
     super.initState();
     // Catat waktu aplikasi dibuka di SharedPreferences.
     ref.read(prefsRepositoryProvider).updateLastOpenedAt();
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
   }
 
   Future<void> _openEditor([Note? note]) async {
@@ -89,6 +146,16 @@ class _MyHomePageState extends ConsumerState<MyHomePage> {
       MaterialPageRoute(
         builder: (_) => const SettingsScreen(),
       ),
+    );
+  }
+
+  void _toggleOfflineMode() {
+    ref.read(forceOfflineProvider.notifier).toggle();
+    final nowOffline = ref.read(forceOfflineProvider);
+    _showSnackBar(
+      nowOffline
+          ? 'Simulasi Mode Offline diaktifkan.'
+          : 'Koneksi kembali Online.',
     );
   }
 
@@ -127,6 +194,11 @@ class _MyHomePageState extends ConsumerState<MyHomePage> {
     _showSnackBar('Catatan "${note.title}" dihapus.');
   }
 
+  Future<void> _refreshNotes() async {
+    ref.invalidate(noteAsyncProvider);
+    await ref.read(noteAsyncProvider.future);
+  }
+
   void _showSnackBar(String message, {bool isError = false}) {
     final messenger = ScaffoldMessenger.of(context);
     messenger.hideCurrentSnackBar();
@@ -134,9 +206,23 @@ class _MyHomePageState extends ConsumerState<MyHomePage> {
       SnackBar(
         content: Text(message),
         backgroundColor: isError ? Theme.of(context).colorScheme.error : null,
-        behavior: SnackBarBehavior.floating,
       ),
     );
+  }
+
+  List<Note> _applyFilters(List<Note> notes) {
+    final query = _searchQuery.trim().toLowerCase();
+    return notes.where((note) {
+      final matchesFilter = switch (_filter) {
+        _NoteFilter.all => true,
+        _NoteFilter.dirty => note.dirty,
+        _NoteFilter.synced => !note.dirty,
+      };
+      if (!matchesFilter) return false;
+      if (query.isEmpty) return true;
+      return note.title.toLowerCase().contains(query) ||
+          note.body.toLowerCase().contains(query);
+    }).toList();
   }
 
   @override
@@ -144,28 +230,26 @@ class _MyHomePageState extends ConsumerState<MyHomePage> {
     final colorScheme = Theme.of(context).colorScheme;
     final notesAsync = ref.watch(noteAsyncProvider);
     final isOffline = ref.watch(forceOfflineProvider);
-    final dirtyCount =
-        notesAsync.value?.where((note) => note.dirty).length ?? 0;
+    final allNotes = notesAsync.value ?? const <Note>[];
+    final dirtyCount = allNotes.where((note) => note.dirty).length;
+    final filteredNotes = _applyFilters(allNotes);
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Offline Notes'),
-        backgroundColor: colorScheme.primaryContainer,
-        foregroundColor: colorScheme.onPrimaryContainer,
+        title: const Row(
+          children: [
+            Icon(Icons.edit_note_rounded, size: 26),
+            SizedBox(width: 8),
+            Text('Offline Notes'),
+          ],
+        ),
         actions: [
           IconButton(
             tooltip: isOffline ? 'Mode Offline (Simulasi)' : 'Mode Online',
-            onPressed: () {
-              ref.read(forceOfflineProvider.notifier).toggle();
-              final nowOffline = ref.read(forceOfflineProvider);
-              _showSnackBar(
-                nowOffline
-                    ? 'Simulasi Mode Offline diaktifkan.'
-                    : 'Koneksi kembali Online.',
-              );
-            },
+            onPressed: _toggleOfflineMode,
             icon: Icon(
               isOffline ? Icons.cloud_off_rounded : Icons.cloud_queue_rounded,
+              color: isOffline ? colorScheme.error : colorScheme.primary,
             ),
           ),
           IconButton(
@@ -184,14 +268,77 @@ class _MyHomePageState extends ConsumerState<MyHomePage> {
             onPressed: _openSettings,
             icon: const Icon(Icons.settings_outlined),
           ),
+          const SizedBox(width: 4),
         ],
       ),
       body: Column(
         children: [
-          _SyncStatusBanner(
-            dirtyCount: dirtyCount,
-            isOffline: isOffline,
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+            child: _SyncOverviewCard(
+              totalCount: allNotes.length,
+              dirtyCount: dirtyCount,
+              isOffline: isOffline,
+              isSyncing: _isSyncing,
+              onToggleOffline: _toggleOfflineMode,
+              onSyncPressed: _handleSync,
+            ),
           ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Column(
+              children: [
+                TextField(
+                  controller: _searchController,
+                  onChanged: (value) => setState(() => _searchQuery = value),
+                  decoration: InputDecoration(
+                    hintText: 'Cari judul atau isi catatan...',
+                    prefixIcon: const Icon(Icons.search_rounded),
+                    suffixIcon: _searchQuery.isNotEmpty
+                        ? IconButton(
+                            tooltip: 'Bersihkan pencarian',
+                            onPressed: () {
+                              _searchController.clear();
+                              setState(() => _searchQuery = '');
+                            },
+                            icon: const Icon(Icons.close_rounded),
+                          )
+                        : null,
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      _FilterChipItem(
+                        label: 'Semua (${allNotes.length})',
+                        selected: _filter == _NoteFilter.all,
+                        onSelected: () =>
+                            setState(() => _filter = _NoteFilter.all),
+                      ),
+                      const SizedBox(width: 8),
+                      _FilterChipItem(
+                        label: 'Belum tersinkron ($dirtyCount)',
+                        selected: _filter == _NoteFilter.dirty,
+                        onSelected: () =>
+                            setState(() => _filter = _NoteFilter.dirty),
+                      ),
+                      const SizedBox(width: 8),
+                      _FilterChipItem(
+                        label: 'Tersinkron (${allNotes.length - dirtyCount})',
+                        selected: _filter == _NoteFilter.synced,
+                        onSelected: () =>
+                            setState(() => _filter = _NoteFilter.synced),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
           Expanded(
             child: notesAsync.when(
               loading: () => const Center(child: CircularProgressIndicator()),
@@ -201,17 +348,34 @@ class _MyHomePageState extends ConsumerState<MyHomePage> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(
-                        Icons.error_outline_rounded,
-                        size: 52,
-                        color: colorScheme.error,
+                      Container(
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          color: colorScheme.errorContainer,
+                          shape: BoxShape.circle,
+                        ),
+                        child: Icon(
+                          Icons.error_outline_rounded,
+                          size: 36,
+                          color: colorScheme.onErrorContainer,
+                        ),
                       ),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: 14),
                       Text(
-                        'Gagal memuat catatan: $error',
-                        textAlign: TextAlign.center,
+                        'Gagal memuat catatan',
+                        style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
                       ),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: 6),
+                      Text(
+                        '$error',
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: colorScheme.onSurfaceVariant,
+                            ),
+                      ),
+                      const SizedBox(height: 16),
                       FilledButton.icon(
                         onPressed: () => ref.invalidate(noteAsyncProvider),
                         icon: const Icon(Icons.refresh_rounded),
@@ -223,39 +387,79 @@ class _MyHomePageState extends ConsumerState<MyHomePage> {
               ),
               data: (notes) {
                 if (notes.isEmpty) {
-                  return Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.note_alt_outlined,
-                          size: 64,
-                          color: colorScheme.onSurfaceVariant,
-                        ),
-                        const SizedBox(height: 12),
-                        const Text('Belum ada catatan tersimpan.'),
-                        const SizedBox(height: 4),
-                        Text(
-                          'Tekan tombol + untuk membuat catatan offline.',
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ],
-                    ),
+                  return _EmptyStateView(
+                    icon: Icons.note_alt_outlined,
+                    title: 'Belum ada catatan tersimpan',
+                    subtitle:
+                        'Semua catatan disimpan lokal di SQLite dan tetap bisa diakses saat offline.',
+                    actionLabel: 'Buat Catatan Pertama',
+                    onAction: () => _openEditor(),
                   );
                 }
 
-                return ListView.separated(
-                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 88),
-                  itemCount: notes.length,
-                  separatorBuilder: (_, __) => const SizedBox(height: 8),
-                  itemBuilder: (context, index) {
-                    final note = notes[index];
-                    return NoteTile(
-                      note: note,
-                      onTap: () => _openEditor(note),
-                      onDelete: () => _handleDelete(note),
-                    );
-                  },
+                if (filteredNotes.isEmpty) {
+                  return _EmptyStateView(
+                    icon: Icons.filter_list_off_rounded,
+                    title: 'Catatan tidak ditemukan',
+                    subtitle:
+                        'Tidak ada catatan yang cocok dengan pencarian atau filter aktif.',
+                    actionLabel: 'Reset Filter',
+                    onAction: () {
+                      _searchController.clear();
+                      setState(() {
+                        _searchQuery = '';
+                        _filter = _NoteFilter.all;
+                      });
+                    },
+                  );
+                }
+
+                return RefreshIndicator(
+                  onRefresh: _refreshNotes,
+                  child: ListView.separated(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 96),
+                    itemCount: filteredNotes.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 10),
+                    itemBuilder: (context, index) {
+                      final note = filteredNotes[index];
+                      return Dismissible(
+                        key: ValueKey('note_${note.id ?? index}'),
+                        direction: DismissDirection.endToStart,
+                        onDismissed: (_) => _handleDelete(note),
+                        background: Container(
+                          alignment: Alignment.centerRight,
+                          padding: const EdgeInsets.symmetric(horizontal: 20),
+                          decoration: BoxDecoration(
+                            color: colorScheme.errorContainer,
+                            borderRadius: BorderRadius.circular(18),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.delete_outline_rounded,
+                                color: colorScheme.onErrorContainer,
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                'Hapus',
+                                style: TextStyle(
+                                  color: colorScheme.onErrorContainer,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        child: NoteTile(
+                          note: note,
+                          onTap: () => _openEditor(note),
+                          onDelete: () => _handleDelete(note),
+                        ),
+                      );
+                    },
+                  ),
                 );
               },
             ),
@@ -264,20 +468,175 @@ class _MyHomePageState extends ConsumerState<MyHomePage> {
       ),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: () => _openEditor(),
-        icon: const Icon(Icons.add),
+        icon: const Icon(Icons.add_rounded),
         label: const Text('Catatan Baru'),
       ),
     );
   }
 }
 
-class _SyncStatusBanner extends StatelessWidget {
+class _SyncOverviewCard extends StatelessWidget {
+  final int totalCount;
   final int dirtyCount;
   final bool isOffline;
+  final bool isSyncing;
+  final VoidCallback onToggleOffline;
+  final VoidCallback onSyncPressed;
 
-  const _SyncStatusBanner({
+  const _SyncOverviewCard({
+    required this.totalCount,
     required this.dirtyCount,
     required this.isOffline,
+    required this.isSyncing,
+    required this.onToggleOffline,
+    required this.onSyncPressed,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final hasDirty = dirtyCount > 0;
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          colors: [
+            colorScheme.primaryContainer.withValues(alpha: 0.72),
+            colorScheme.secondaryContainer.withValues(alpha: 0.55),
+          ],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: colorScheme.primary.withValues(alpha: 0.18),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(9),
+                decoration: BoxDecoration(
+                  color: colorScheme.surface.withValues(alpha: 0.8),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(
+                  hasDirty
+                      ? Icons.cloud_upload_outlined
+                      : Icons.cloud_done_outlined,
+                  color: hasDirty ? Colors.amber.shade700 : colorScheme.primary,
+                  size: 22,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      hasDirty
+                          ? '$dirtyCount catatan belum tersinkron'
+                          : 'Semua catatan tersinkron',
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        color: colorScheme.onPrimaryContainer,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '$totalCount total catatan tersimpan lokal',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: colorScheme.onPrimaryContainer
+                            .withValues(alpha: 0.8),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              ActionChip(
+                onPressed: onToggleOffline,
+                avatar: Icon(
+                  isOffline ? Icons.wifi_off_rounded : Icons.wifi_rounded,
+                  size: 16,
+                  color: isOffline ? colorScheme.error : colorScheme.primary,
+                ),
+                label: Text(
+                  isOffline ? 'Offline' : 'Online',
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: isOffline ? colorScheme.error : colorScheme.primary,
+                  ),
+                ),
+                backgroundColor: colorScheme.surface.withValues(alpha: 0.9),
+                side: BorderSide.none,
+              ),
+            ],
+          ),
+          if (hasDirty) ...[
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.tonalIcon(
+                onPressed: isSyncing ? null : onSyncPressed,
+                icon: isSyncing
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.sync_rounded, size: 18),
+                label: Text(
+                  isSyncing ? 'Menyinkronkan...' : 'Sinkronkan Sekarang',
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _FilterChipItem extends StatelessWidget {
+  final String label;
+  final bool selected;
+  final VoidCallback onSelected;
+
+  const _FilterChipItem({
+    required this.label,
+    required this.selected,
+    required this.onSelected,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return ChoiceChip(
+      label: Text(label),
+      selected: selected,
+      onSelected: (_) => onSelected(),
+      visualDensity: VisualDensity.compact,
+    );
+  }
+}
+
+class _EmptyStateView extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final String actionLabel;
+  final VoidCallback onAction;
+
+  const _EmptyStateView({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.actionLabel,
+    required this.onAction,
   });
 
   @override
@@ -285,44 +644,48 @@ class _SyncStatusBanner extends StatelessWidget {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
 
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-      color: colorScheme.surfaceContainerHighest,
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Row(
-            children: [
-              Icon(
-                dirtyCount > 0
-                    ? Icons.pending_actions_rounded
-                    : Icons.check_circle_outline_rounded,
-                size: 18,
-                color: dirtyCount > 0
-                    ? Colors.amber.shade800
-                    : Colors.green.shade700,
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                color: colorScheme.primaryContainer.withValues(alpha: 0.45),
+                shape: BoxShape.circle,
               ),
-              const SizedBox(width: 8),
-              Text(
-                dirtyCount > 0
-                    ? '$dirtyCount catatan belum tersinkron'
-                    : 'Semua catatan tersinkron',
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  fontWeight: FontWeight.w600,
-                ),
+              child: Icon(
+                icon,
+                size: 44,
+                color: colorScheme.primary,
               ),
-            ],
-          ),
-          Chip(
-            visualDensity: VisualDensity.compact,
-            label: Text(isOffline ? 'Offline' : 'Online'),
-            avatar: Icon(
-              isOffline ? Icons.wifi_off_rounded : Icons.wifi_rounded,
-              size: 16,
             ),
-          ),
-        ],
+            const SizedBox(height: 16),
+            Text(
+              title,
+              textAlign: TextAlign.center,
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              subtitle,
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 18),
+            FilledButton.tonalIcon(
+              onPressed: onAction,
+              icon: const Icon(Icons.add_rounded),
+              label: Text(actionLabel),
+            ),
+          ],
+        ),
       ),
     );
   }
