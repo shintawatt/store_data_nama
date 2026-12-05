@@ -1,110 +1,130 @@
 import 'package:flutter/material.dart';
-import 'model/http_helper.dart';
-import 'model/pizza.dart';
-import 'pages/pizza_detail.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import 'data/prefs.dart';
+import 'data/sync.dart';
+import 'model/note.dart';
+import 'pages/note_editor.dart';
+import 'pages/setting.dart';
+import 'state/dark_mode.dart';
+import 'state/note.dart';
+import 'widgets/note_tile.dart';
 
 void main() {
-  runApp(const MyApp());
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(const ProviderScope(child: MyApp()));
 }
 
-class MyApp extends StatelessWidget {
+class MyApp extends ConsumerWidget {
   const MyApp({super.key});
 
-  @override
-  Widget build(BuildContext context) {
+  ThemeData _buildTheme(Brightness brightness) {
     final colorScheme = ColorScheme.fromSeed(
-      seedColor: Colors.deepOrange,
-      brightness: Brightness.light,
+      seedColor: Colors.teal,
+      brightness: brightness,
     );
+    return ThemeData(
+      useMaterial3: true,
+      colorScheme: colorScheme,
+      cardTheme: CardThemeData(
+        elevation: 1,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+        ),
+      ),
+      inputDecorationTheme: InputDecorationTheme(
+        filled: true,
+        fillColor: colorScheme.surfaceContainerLow,
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final isDark = ref.watch(darkModeProvider).value ?? false;
 
     return MaterialApp(
       debugShowCheckedModeBanner: false,
-      title: 'JSON Pizza - Shinta',
-      theme: ThemeData(
-        useMaterial3: true,
-        colorScheme: colorScheme,
-        cardTheme: CardThemeData(
-          elevation: 1,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-          ),
-        ),
-        inputDecorationTheme: InputDecorationTheme(
-          filled: true,
-          fillColor: colorScheme.surfaceContainerLow,
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
-          ),
-        ),
-      ),
+      title: 'Offline Notes - Shinta',
+      theme: _buildTheme(Brightness.light),
+      darkTheme: _buildTheme(Brightness.dark),
+      themeMode: isDark ? ThemeMode.dark : ThemeMode.light,
       home: const MyHomePage(),
     );
   }
 }
 
-class MyHomePage extends StatefulWidget {
+class MyHomePage extends ConsumerStatefulWidget {
   const MyHomePage({super.key});
 
   @override
-  State<MyHomePage> createState() => _MyHomePageState();
+  ConsumerState<MyHomePage> createState() => _MyHomePageState();
 }
 
-class _MyHomePageState extends State<MyHomePage> {
-  final HttpHelper _helper = HttpHelper();
-  late Future<List<Pizza>> _pizzasFuture;
+class _MyHomePageState extends ConsumerState<MyHomePage> {
+  bool _isSyncing = false;
 
   @override
   void initState() {
     super.initState();
-    // Ambil data pizza saat halaman pertama kali dibuka.
-    _pizzasFuture = _helper.getPizzaList();
+    // Catat waktu aplikasi dibuka di SharedPreferences.
+    ref.read(prefsRepositoryProvider).updateLastOpenedAt();
   }
 
-  Future<void> _refreshPizzas() async {
-    final future = _helper.getPizzaList();
-    setState(() {
-      _pizzasFuture = future;
-    });
-    await future;
-  }
-
-  Future<void> _openDetail({required Pizza pizza, required bool isNew}) async {
-    final changed = await Navigator.push<bool>(
+  Future<void> _openEditor([Note? note]) async {
+    await Navigator.push<bool>(
       context,
       MaterialPageRoute(
-        builder: (context) => PizzaDetailScreen(
-          pizza: pizza,
-          isNew: isNew,
-        ),
+        builder: (_) => NoteEditorPage(note: note),
       ),
     );
-    if (changed == true && mounted) {
-      await _refreshPizzas();
+  }
+
+  void _openSettings() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => const SettingsScreen(),
+      ),
+    );
+  }
+
+  Future<void> _handleSync() async {
+    if (_isSyncing) return;
+    setState(() => _isSyncing = true);
+
+    try {
+      final result = await syncNotes(
+        repository: ref.read(noteRepositoryProvider),
+        forceOffline: ref.read(forceOfflineProvider),
+      );
+
+      if (result.success && result.syncedCount > 0) {
+        ref.invalidate(noteAsyncProvider);
+      }
+
+      if (!mounted) return;
+      _showSnackBar(result.message, isError: !result.success);
+    } catch (e) {
+      if (!mounted) return;
+      _showSnackBar('Sinkronisasi gagal: $e', isError: true);
+    } finally {
+      if (mounted) {
+        setState(() => _isSyncing = false);
+      }
     }
   }
 
-  Future<void> _handleDelete(
-    List<Pizza> pizzas,
-    int position,
-    Pizza item,
-  ) async {
-    final deletedId = item.id;
-    setState(() {
-      pizzas.removeAt(position);
-    });
+  Future<void> _handleDelete(Note note) async {
+    final id = note.id;
+    if (id == null) return;
 
-    if (deletedId == null) return;
-
-    try {
-      final message = await _helper.deletePizza(deletedId);
-      if (!mounted) return;
-      _showSnackBar(message);
-    } catch (e) {
-      if (!mounted) return;
-      _showSnackBar('Gagal hapus: $e', isError: true);
-      // Muat ulang daftar jika hapus di server gagal.
-      await _refreshPizzas();
-    }
+    await ref.read(noteAsyncProvider.notifier).delete(id);
+    if (!mounted) return;
+    _showSnackBar('Catatan "${note.title}" dihapus.');
   }
 
   void _showSnackBar(String message, {bool isError = false}) {
@@ -122,347 +142,187 @@ class _MyHomePageState extends State<MyHomePage> {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
+    final notesAsync = ref.watch(noteAsyncProvider);
+    final isOffline = ref.watch(forceOfflineProvider);
+    final dirtyCount =
+        notesAsync.value?.where((note) => note.dirty).length ?? 0;
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('JSON Pizza - Shinta'),
+        title: const Text('Offline Notes'),
         backgroundColor: colorScheme.primaryContainer,
         foregroundColor: colorScheme.onPrimaryContainer,
         actions: [
           IconButton(
-            tooltip: 'Muat ulang',
-            onPressed: _refreshPizzas,
-            icon: const Icon(Icons.refresh_rounded),
+            tooltip: isOffline ? 'Mode Offline (Simulasi)' : 'Mode Online',
+            onPressed: () {
+              ref.read(forceOfflineProvider.notifier).toggle();
+              final nowOffline = ref.read(forceOfflineProvider);
+              _showSnackBar(
+                nowOffline
+                    ? 'Simulasi Mode Offline diaktifkan.'
+                    : 'Koneksi kembali Online.',
+              );
+            },
+            icon: Icon(
+              isOffline ? Icons.cloud_off_rounded : Icons.cloud_queue_rounded,
+            ),
+          ),
+          IconButton(
+            tooltip: 'Sinkronkan Catatan',
+            onPressed: _isSyncing ? null : _handleSync,
+            icon: _isSyncing
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.sync_rounded),
+          ),
+          IconButton(
+            tooltip: 'Pengaturan',
+            onPressed: _openSettings,
+            icon: const Icon(Icons.settings_outlined),
           ),
         ],
       ),
-      body: FutureBuilder<List<Pizza>>(
-        future: _pizzasFuture,
-        builder: (context, snapshot) {
-          if (snapshot.connectionState == ConnectionState.waiting &&
-              !snapshot.hasData) {
-            return const Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  CircularProgressIndicator(),
-                  SizedBox(height: 12),
-                  Text('Memuat daftar pizza...'),
-                ],
-              ),
-            );
-          }
-
-          if (snapshot.hasError) {
-            return _ErrorStateView(
-              message: '${snapshot.error}',
-              onRetry: _refreshPizzas,
-            );
-          }
-
-          if (!snapshot.hasData) {
-            return const Center(child: CircularProgressIndicator());
-          }
-
-          final pizzas = snapshot.data!;
-          if (pizzas.isEmpty) {
-            return RefreshIndicator(
-              onRefresh: _refreshPizzas,
-              child: ListView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                children: const [
-                  SizedBox(height: 140),
-                  Icon(Icons.local_pizza_outlined, size: 56, color: Colors.grey),
-                  SizedBox(height: 12),
-                  Center(child: Text('Belum ada data pizza tersedia.')),
-                ],
-              ),
-            );
-          }
-
-          return RefreshIndicator(
-            onRefresh: _refreshPizzas,
-            child: ListView.builder(
-              padding: const EdgeInsets.fromLTRB(12, 12, 12, 88),
-              itemCount: pizzas.length,
-              itemBuilder: (context, position) {
-                final item = pizzas[position];
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: Dismissible(
-                    key: ValueKey('${item.id ?? 'pizza'}_$position'),
-                    direction: DismissDirection.endToStart,
-                    onDismissed: (_) => _handleDelete(pizzas, position, item),
-                    background: Container(
-                      alignment: Alignment.centerRight,
-                      padding: const EdgeInsets.symmetric(horizontal: 20),
-                      decoration: BoxDecoration(
+      body: Column(
+        children: [
+          _SyncStatusBanner(
+            dirtyCount: dirtyCount,
+            isOffline: isOffline,
+          ),
+          Expanded(
+            child: notesAsync.when(
+              loading: () => const Center(child: CircularProgressIndicator()),
+              error: (error, _) => Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.error_outline_rounded,
+                        size: 52,
                         color: colorScheme.error,
-                        borderRadius: BorderRadius.circular(16),
                       ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.delete_outline_rounded,
-                            color: colorScheme.onError,
-                          ),
-                          const SizedBox(width: 6),
-                          Text(
-                            'Hapus',
-                            style: TextStyle(
-                              color: colorScheme.onError,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ],
+                      const SizedBox(height: 12),
+                      Text(
+                        'Gagal memuat catatan: $error',
+                        textAlign: TextAlign.center,
                       ),
-                    ),
-                    child: _PizzaCard(
-                      pizza: item,
-                      onTap: () => _openDetail(pizza: item, isNew: false),
-                    ),
+                      const SizedBox(height: 12),
+                      FilledButton.icon(
+                        onPressed: () => ref.invalidate(noteAsyncProvider),
+                        icon: const Icon(Icons.refresh_rounded),
+                        label: const Text('Coba Lagi'),
+                      ),
+                    ],
                   ),
+                ),
+              ),
+              data: (notes) {
+                if (notes.isEmpty) {
+                  return Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.note_alt_outlined,
+                          size: 64,
+                          color: colorScheme.onSurfaceVariant,
+                        ),
+                        const SizedBox(height: 12),
+                        const Text('Belum ada catatan tersimpan.'),
+                        const SizedBox(height: 4),
+                        Text(
+                          'Tekan tombol + untuk membuat catatan offline.',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ],
+                    ),
+                  );
+                }
+
+                return ListView.separated(
+                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 88),
+                  itemCount: notes.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 8),
+                  itemBuilder: (context, index) {
+                    final note = notes[index];
+                    return NoteTile(
+                      note: note,
+                      onTap: () => _openEditor(note),
+                      onDelete: () => _handleDelete(note),
+                    );
+                  },
                 );
               },
             ),
-          );
-        },
+          ),
+        ],
       ),
       floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => _openDetail(pizza: Pizza(), isNew: true),
+        onPressed: () => _openEditor(),
         icon: const Icon(Icons.add),
-        label: const Text('Tambah Pizza'),
+        label: const Text('Catatan Baru'),
       ),
     );
   }
 }
 
-// Tampilan kartu untuk satu data pizza.
-class _PizzaCard extends StatelessWidget {
-  final Pizza pizza;
-  final VoidCallback onTap;
+class _SyncStatusBanner extends StatelessWidget {
+  final int dirtyCount;
+  final bool isOffline;
 
-  const _PizzaCard({
-    required this.pizza,
-    required this.onTap,
+  const _SyncStatusBanner({
+    required this.dirtyCount,
+    required this.isOffline,
   });
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final categoryText =
-        (pizza.category != null && pizza.category!.trim().isNotEmpty)
-            ? pizza.category!.trim()
-            : 'Umum';
-    final priceText = pizza.price != null
-        ? '€ ${pizza.price!.toStringAsFixed(2)}'
-        : 'Harga belum tersedia';
 
-    return Card(
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.all(14),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      color: colorScheme.surfaceContainerHighest,
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Row(
             children: [
-              _PizzaThumbnail(imageUrl: pizza.imageUrl),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Expanded(
-                          child: Text(
-                            pizza.pizzaName?.trim().isNotEmpty == true
-                                ? pizza.pizzaName!
-                                : 'Pizza Tanpa Nama',
-                            style: theme.textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        _CategoryBadge(label: categoryText),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      pizza.description?.trim().isNotEmpty == true
-                          ? pizza.description!
-                          : 'Tidak ada deskripsi.',
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          priceText,
-                          style: theme.textTheme.titleSmall?.copyWith(
-                            color: colorScheme.primary,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        Icon(
-                          Icons.edit_outlined,
-                          size: 18,
-                          color: colorScheme.onSurfaceVariant,
-                        ),
-                      ],
-                    ),
-                  ],
+              Icon(
+                dirtyCount > 0
+                    ? Icons.pending_actions_rounded
+                    : Icons.check_circle_outline_rounded,
+                size: 18,
+                color: dirtyCount > 0
+                    ? Colors.amber.shade800
+                    : Colors.green.shade700,
+              ),
+              const SizedBox(width: 8),
+              Text(
+                dirtyCount > 0
+                    ? '$dirtyCount catatan belum tersinkron'
+                    : 'Semua catatan tersinkron',
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  fontWeight: FontWeight.w600,
                 ),
               ),
             ],
           ),
-        ),
-      ),
-    );
-  }
-}
-
-// Gambar pizza, diganti ikon kalau gambar gagal dimuat.
-class _PizzaThumbnail extends StatelessWidget {
-  final String? imageUrl;
-
-  const _PizzaThumbnail({this.imageUrl});
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final url = imageUrl?.trim() ?? '';
-    final isHttpUrl = url.startsWith('http://') || url.startsWith('https://');
-
-    Widget fallbackIcon() => Container(
-          width: 64,
-          height: 64,
-          decoration: BoxDecoration(
-            color: colorScheme.secondaryContainer,
-            borderRadius: BorderRadius.circular(12),
+          Chip(
+            visualDensity: VisualDensity.compact,
+            label: Text(isOffline ? 'Offline' : 'Online'),
+            avatar: Icon(
+              isOffline ? Icons.wifi_off_rounded : Icons.wifi_rounded,
+              size: 16,
+            ),
           ),
-          child: Icon(
-            Icons.local_pizza_rounded,
-            size: 32,
-            color: colorScheme.onSecondaryContainer,
-          ),
-        );
-
-    if (!isHttpUrl) return fallbackIcon();
-
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(12),
-      child: Image.network(
-        url,
-        width: 64,
-        height: 64,
-        fit: BoxFit.cover,
-        errorBuilder: (_, __, ___) => fallbackIcon(),
-      ),
-    );
-  }
-}
-
-// Label warna untuk kategori pizza.
-class _CategoryBadge extends StatelessWidget {
-  final String label;
-
-  const _CategoryBadge({required this.label});
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final normalized = label.toLowerCase();
-
-    final (bgColor, fgColor) = switch (normalized) {
-      'vegetarian' || 'veggie' => (
-          Colors.green.shade100,
-          Colors.green.shade900,
-        ),
-      'meat' || 'spicy' => (
-          Colors.red.shade100,
-          Colors.red.shade900,
-        ),
-      'special' || 'premium' => (
-          Colors.amber.shade100,
-          Colors.amber.shade900,
-        ),
-      _ => (
-          colorScheme.tertiaryContainer,
-          colorScheme.onTertiaryContainer,
-        ),
-    };
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-      decoration: BoxDecoration(
-        color: bgColor,
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Text(
-        label,
-        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-              color: fgColor,
-              fontWeight: FontWeight.w700,
-            ),
-      ),
-    );
-  }
-}
-
-// Tampilan kalau gagal ambil data dari server.
-class _ErrorStateView extends StatelessWidget {
-  final String message;
-  final VoidCallback onRetry;
-
-  const _ErrorStateView({
-    required this.message,
-    required this.onRetry,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.cloud_off_rounded, size: 56, color: colorScheme.error),
-            const SizedBox(height: 12),
-            Text(
-              'Terjadi Kesalahan',
-              style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.bold,
-                  ),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              message,
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    color: colorScheme.onSurfaceVariant,
-                  ),
-            ),
-            const SizedBox(height: 16),
-            FilledButton.icon(
-              onPressed: onRetry,
-              icon: const Icon(Icons.refresh_rounded),
-              label: const Text('Coba Lagi'),
-            ),
-          ],
-        ),
+        ],
       ),
     );
   }
